@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HireCheck — verify job postings on GenLayer</title>
+<style>
+  :root{--bg:#0b0f14;--card:#121922;--line:#22303f;--text:#e8eef4;--muted:#93a5b5;
+        --ok:#2fbf71;--warn:#e0a100;--bad:#e5484d;--unk:#8b9bab;--accent:#4da3ff}
+  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);
+    font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  header,main{max-width:920px;margin:0 auto;padding:24px 18px}
+  h1{margin:8px 0 4px;font-size:32px} .sub{color:var(--muted);max-width:70ch}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;
+    padding:18px;margin:14px 0}
+  .badge{display:inline-block;padding:2px 10px;border-radius:999px;font-weight:700;
+    font-size:13px;letter-spacing:.04em}
+  .GENUINE{background:#123324;color:var(--ok)} .SUSPICIOUS{background:#33270a;color:var(--warn)}
+  .GHOST_JOB{background:#3a1416;color:var(--bad)} .UNVERIFIABLE{background:#222c36;color:var(--unk)}
+  .OPEN{background:#12283d;color:var(--accent)}
+  .meta{color:var(--muted);font-size:14px;word-break:break-all}
+  a{color:var(--accent)} .rev{border-top:1px dashed var(--line);margin-top:12px;padding-top:10px}
+  button{background:var(--accent);border:0;color:#04121f;font-weight:700;
+    padding:10px 16px;border-radius:10px;cursor:pointer}
+  input,textarea{width:100%;background:#0d141c;color:var(--text);border:1px solid var(--line);
+    border-radius:10px;padding:10px;margin:6px 0 12px}
+  label{font-size:14px;color:var(--muted)} #status{color:var(--muted);font-size:14px}
+  code{background:#0d141c;padding:1px 6px;border-radius:6px}
+</style>
+</head>
+<body>
+<header>
+  <h1>HireCheck</h1>
+  <p class="sub">Fake job ads steal money and identities. HireCheck verifies a job
+  posting against the company's own careers page: GenLayer validators independently
+  fetch the page and judge whether the role is really listed there; consensus stores
+  the verdict (<b>GENUINE / SUSPICIOUS / GHOST_JOB / UNVERIFIABLE</b>) with its reason.
+  Rechecks append revisions, never overwriting history.</p>
+  <p class="meta">Contract (Studionet, chain 61999):
+    <a href="https://explorer-studio.genlayer.com/address/0x43EB71e0817BF968D5EdEE44c37169Dc764D5D17">
+    0x43EB71e0817BF968D5EdEE44c37169Dc764D5D17</a> ·
+    <a href="https://github.com/mbalelo69/hirecheck">GitHub</a></p>
+  <p id="status">Loading finalized cases from Studionet…</p>
+</header>
+<main>
+  <section id="cases"></section>
+
+  <section class="card">
+    <h2>Submit a job posting for verification</h2>
+    <p class="meta">Writes go through your browser wallet on Studionet (test GEN only,
+    free from the Studio faucet). Reading cases above needs no wallet.</p>
+    <label>Company</label><input id="f-title" maxlength="160" placeholder="Company name as in the posting">
+    <label>Claim exactly as advertised</label>
+    <textarea id="f-claim" maxlength="500" rows="3" placeholder="Role claim exactly as advertised, e.g. hiring X, salary Y, apply via Z"></textarea>
+    <label>Evidence URL (the company's own careers/jobs page)</label>
+    <input id="f-url" maxlength="500" placeholder="https://example.com/promo">
+    <button id="submit">Connect wallet &amp; submit case</button>
+    <p id="write-status" class="meta"></p>
+    <p class="meta">After submitting, call <code>resolve_case(case_id)</code> on the contract
+    (Studio or any GenLayer client) to run the validator audit, and
+    <code>recheck_case(case_id, note)</code> later to append a fresh revision.</p>
+  </section>
+
+  <section class="card">
+    <h2>How to try it (2 minutes, no wallet)</h2>
+    <ol>
+      <li>Read case <b>#1</b> above: a "Senior Blockchain Engineer" ad asking for a training deposit — validators fetched the page and returned <b>SUSPICIOUS</b>, with 2 revisions.</li>
+      <li>Compare case <b>#0</b> (<b>GENUINE</b>) and case <b>#3</b> (<b>GHOST_JOB</b>) — same jobs board, opposite verdicts.</li>
+      <li>Open the contract in the explorer and check the resolve/recheck transactions.</li>
+    </ol>
+  </section>
+</main>
+
+<script type="module">
+const CONTRACT = "0x43EB71e0817BF968D5EdEE44c37169Dc764D5D17";
+const statusEl = document.getElementById("status");
+const casesEl = document.getElementById("cases");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
+  ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+const SNAPSHOT = [
+ {id:0,company:"Python Software Foundation",claim:"The Python Software Foundation's official jobs board lists Python developer job openings that anyone can browse and apply to.",evidence_url:"https://www.python.org/jobs/",status:"RESOLVED",verdict:"GENUINE",revisions:1},
+ {id:1,company:"Example Domain",claim:"Example Domain is urgently hiring a Senior Blockchain Engineer, salary $8,000/month, apply by emailing jobs@example.com and paying a refundable training deposit.",evidence_url:"https://example.com",status:"RESOLVED",verdict:"SUSPICIOUS",revisions:2},
+ {id:3,company:"Python Software Foundation",claim:"The Python Software Foundation is hiring a Chief Meme Officer, $500,000 salary, no experience needed, listed on its official jobs board.",evidence_url:"https://www.python.org/jobs/",status:"RESOLVED",verdict:"GHOST_JOB",revisions:1}];
+let client = null;
+async function getClient(account, provider) {
+  const { createClient } = await import("https://esm.sh/genlayer-js@2.2.0");
+  const { studionet } = await import("https://esm.sh/genlayer-js@2.2.0/chains");
+  return createClient({ chain: studionet, account, provider });
+}
+
+async function loadCases() {
+  try {
+    client = client || await getClient();
+    const raw = await client.readContract({
+      address: CONTRACT, functionName: "list_cases", args: [] });
+    const list = JSON.parse(raw);
+    statusEl.textContent = `Live finalized state from Studionet — ${list.length} case(s).`;
+    casesEl.innerHTML = "";
+    for (const item of list) {
+      const detail = JSON.parse(await client.readContract({
+        address: CONTRACT, functionName: "get_case", args: [item.id] }));
+      const badge = item.verdict || item.status;
+      const revs = detail.revisions.map((r, i) => `
+        <div class="rev"><span class="badge ${esc(r.verdict)}">${esc(r.verdict)}</span>
+        <span class="meta">revision ${i + 1} · confidence ${esc(r.confidence)} ·
+        ${esc(r.note)}</span><p>${esc(r.reason)}</p></div>`).join("");
+      casesEl.insertAdjacentHTML("beforeend", `
+        <article class="card">
+          <h3>#${item.id} ${esc(item.company||item.title)}
+            <span class="badge ${esc(badge)}">${esc(badge)}</span></h3>
+          <p>“${esc(item.claim)}”</p>
+          <p class="meta">Evidence: <a href="${esc(item.evidence_url)}">${esc(item.evidence_url)}</a><br>
+          Status: ${esc(item.status)} · revisions: ${item.revisions} ·
+          submitter: ${esc(detail.submitter)}</p>${revs}
+        </article>`);
+    }
+  } catch (e) {
+    statusEl.textContent = "Live read unavailable right now — showing the finalized snapshot; verify on the explorer link above.";
+    casesEl.innerHTML = SNAPSHOT.map(item => `
+      <article class="card"><h3>#${item.id} ${esc(item.company||item.title)}
+      <span class="badge ${esc(item.verdict)}">${esc(item.verdict)}</span></h3>
+      <p>“${esc(item.claim)}”</p>
+      <p class="meta">Evidence: <a href="${esc(item.evidence_url)}">${esc(item.evidence_url)}</a><br>
+      Status: ${esc(item.status)} · revisions: ${item.revisions}</p></article>`).join("");
+  }
+}
+loadCases();
+
+document.getElementById("submit").addEventListener("click", async () => {
+  const ws = document.getElementById("write-status");
+  try {
+    if (!window.ethereum) throw new Error("No browser wallet found.");
+    const [account] = await window.ethereum.request({ method: "eth_requestAccounts" });
+    const wc = await getClient(account, window.ethereum);
+    await wc.connect("studionet");
+    const write = { address: CONTRACT, functionName: "submit_case", args: [
+      document.getElementById("f-title").value,
+      document.getElementById("f-claim").value,
+      document.getElementById("f-url").value ] };
+    ws.textContent = "Estimating fees…";
+    const estimate = await wc.estimateTransactionFeesForWrite(write);
+    const tx = await wc.writeContract({ ...write, fees: {
+      distribution: estimate.distribution, feeValue: estimate.feeValue } });
+    ws.innerHTML = `Submitted. Tx: <a href="https://explorer-studio.genlayer.com/tx/${tx}">${tx}</a>` +
+      " — now call resolve_case for the new case id to run the audit.";
+    setTimeout(loadCases, 15000);
+  } catch (e) { ws.textContent = "Submit failed: " + e.message; }
+});
+</script>
+</body>
+</html>
